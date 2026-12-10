@@ -1,4 +1,9 @@
+import hashlib
+import json
+import random
 import re
+import string
+import time
 from copy import deepcopy
 
 import config
@@ -11,6 +16,8 @@ headers = setting.headers.copy()
 headers.pop("DS")
 headers.pop("Origin")
 headers.pop("Referer")
+
+PASSPORT_EXCHANGE_SALT = "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS"
 
 
 def login():
@@ -66,11 +73,73 @@ def get_stoken(login_ticket: str, uid: str) -> str:
         raise CookieError('Cookie expires')
 
 
+def get_passport_ds(body: str) -> str:
+    timestamp = str(time.time_ns() // 1_000_000_000)
+    nonce = "".join(random.choices(string.ascii_letters + string.digits, k=6))
+    raw = f"salt={PASSPORT_EXCHANGE_SALT}&t={timestamp}&r={nonce}&b={body}&q="
+    return f"{timestamp},{nonce},{hashlib.md5(raw.encode('utf-8')).hexdigest()}"
+
+
+def exchange_cookie_token_by_stoken() -> str:
+    """用当前 App 会话接口把 stoken 换成 cookie_token。"""
+    stoken = config.config["account"].get("stoken", "")
+    mid = config.config["account"].get("mid", "")
+    if not stoken or not mid:
+        return ""
+    body = json.dumps(
+        {
+            "src_token": {"token": stoken, "token_type": 1},
+            "mid": mid,
+            "dst_token_type": 4,
+        },
+        separators=(",", ":"),
+    )
+    device = config.config.get("device", {})
+    request_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "okhttp/4.9.3",
+        "DS": get_passport_ds(body),
+        "x-rpc-app_id": "bll8iq97cem8",
+        "x-rpc-client_type": "2",
+        "x-rpc-device_id": device.get("id", ""),
+        "x-rpc-device_fp": device.get("fp", ""),
+        "x-rpc-device_name": device.get("name", "Xiaomi MI 6"),
+        "x-rpc-device_model": device.get("model", "Mi 6"),
+        "x-rpc-sys_version": "14",
+        "x-rpc-game_biz": "bbs_cn",
+        "x-rpc-app_version": "2.113.1",
+        "x-rpc-sdk_version": "2.42.0",
+        "x-rpc-lifecycle_id": "2d5e1f6a-7b7c-4f5e-a8e9-8f7a6b5c4d3e",
+        "x-rpc-account_version": "2.42.0",
+    }
+    try:
+        url = f"{setting.passport_api}/account/ma-cn-session/app/exchange"
+        try:
+            response = http.post(url=url, content=body, headers=request_headers)
+        except TypeError:
+            response = http.post(url=url, data=body, headers=request_headers)
+        data = response.json()
+    except Exception as exc:
+        log.warning(f"新版 CookieToken 刷新接口请求失败：{exc}")
+        return ""
+    if data.get("retcode") != 0:
+        log.warning(f"新版 CookieToken 刷新失败：{data.get('retcode')} {data.get('message')}")
+        return ""
+    token = (data.get("data") or {}).get("token")
+    if isinstance(token, dict):
+        token = token.get("token")
+    return token or ""
+
+
 def get_cookie_token_by_stoken():
     if config.config["account"]["stoken"] == "" and config.config["account"]["stuid"] == "":
         log.error("Stoken 和 Suid 为空，无法自动更新 CookieToken")
         config.clear_cookie()
         raise CookieError('Cookie expires')
+    new_token = exchange_cookie_token_by_stoken()
+    if new_token:
+        return new_token
     header = deepcopy(headers)
     header["cookie"] = get_stoken_cookie()
     data = http.get(url=setting.bbs_get_cookie_token_by_stoken,

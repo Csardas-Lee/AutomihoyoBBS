@@ -28,10 +28,18 @@ def captcha(gt: str, challenge: str, endpoint: str = DEFAULT_ENDPOINT):
             params={'gt': gt, 'challenge': challenge, 'use_v3_model': True},
             timeout=60
         )
-        data = res.json().get('data', {})
+        if res.status_code != 200:
+            print(f"Captcha endpoint HTTP {res.status_code}: {res.text[:200]}")
+            return None
+        try:
+            payload = res.json()
+        except ValueError:
+            print(f"Captcha endpoint returned non-JSON: {res.text[:200]}")
+            return None
+        data = payload.get('data', {})
         if data.get('result') == 'success':
             return data.get('validate')
-    except (httpx.RequestError, KeyError) as e:
+    except (httpx.HTTPError, ValueError, KeyError) as e:
         print(f"Error during captcha processing: {e}")
     return None
 
